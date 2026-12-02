@@ -403,8 +403,9 @@ select option{background:var(--surface2);color:var(--text)}
   <div class="topbar">
     <div class="topbar-left">
       <span class="app-name">📞 Caller Dashboard</span>
-      <span class="tester-badge">TESTER v63</span>
+      <span class="tester-badge">TESTER v64</span>
       <button class="btn-backup" onclick="exportBackup()" title="Download a backup of all your calls">⭳ Backup</button>
+      <button class="btn-sm" onclick="promptResync()" title="Push a day's calls that did not reach the sheet">🔁 Re-sync day</button>
       <div class="date-wrap">
         <span class="date-label">Date</span>
         <input type="text" id="work-date" placeholder="M/D/YYYY" onchange="onDateChange()"/>
@@ -2585,6 +2586,64 @@ async function liveFollowupRowForBank(wantUpper){
     if(_fuNameRows.dups[wantUpper])return null; // duplicate name -> don't guess
     return _fuNameRows.map[wantUpper]||null;
   }catch(e){console.error('liveFollowupRowForBank',e);return null;}
+}
+// v64: Re-sync a whole day's calls to the sheet. For any call logged in the app
+// on that date that never reached the sheet (a connection hiccup at log time),
+// append it to the right bank + lead. Idempotent: skips a lead/day already on the
+// sheet, so it never duplicates. Uses the name-safe writeSheet, so rows can't cross.
+function _dcmp(a,b){
+  const pa=String(a).split('/').map(Number),pb=String(b).split('/').map(Number);
+  if(pa.length!==3||pb.length!==3)return 0;
+  return (pa[2]*10000+pa[0]*100+pa[1])-(pb[2]*10000+pb[0]*100+pb[1]);
+}
+function promptResync(){
+  const d=prompt('Re-sync which day to the sheet?\n\nType the date exactly as M/D/YYYY, for example 11/16/2026.\n\nThis adds ONLY calls from that day that are missing from the sheet. It will not duplicate anything already there.', workDate||'');
+  if(d&&d.trim())resyncDay(d.trim());
+}
+async function resyncDay(dateStr){
+  toast('Re-syncing '+dateStr+' — loading the latest sheet first…','success');
+  await loadSheet();
+  const pfx=dateStr+'__';
+  let added=0,skipped=0;const touched=new Set(),notFound=[];
+  for(const k of Object.keys(logs)){
+    if(k.indexOf(pfx)!==0)continue;
+    const bid=k.slice(pfx.length);
+    const arr=(logs[k]||[]).filter(l=>!l.deleted&&l.called);
+    if(!arr.length)continue;
+    const b=banks.find(x=>bankId(x.ri)===bid);
+    if(!b){notFound.push(bid);continue;}
+    const ri=b.ri;
+    for(const role of['CEO','CRA','CFO']){
+      const rc=RC[role];
+      const rlogs=arr.filter(l=>l.role===role);
+      if(!rlogs.length)continue;
+      const cur=String(b.d[rc.notes]||'');
+      if(cur.indexOf(dateStr)!==-1){skipped+=rlogs.length;continue;} // that lead/day already on the sheet
+      const lines=rlogs.map(l=>String(l.noteText||l.notesTxt||'').trim()).filter(Boolean);
+      const block=dateStr+'\n'+(lines.length?lines.join('\n'):'no answer.');
+      b.d[rc.notes]=cur?cur+'\n'+block:block;
+      b.d[rc.times]=String((parseInt(b.d[rc.times])||0)+rlogs.length);
+      if(!b.d[rc.recent]||_dcmp(b.d[rc.recent],dateStr)<0)b.d[rc.recent]=dateStr;
+      const last=rlogs[rlogs.length-1];
+      if(last.outcome)b.d[rc.outcome]=last.outcome;
+      if(last.who)b.d[rc.who]=last.who;
+      await writeSheet([
+        {row:ri,col:rc.notes,value:b.d[rc.notes]},
+        {row:ri,col:rc.times,value:b.d[rc.times]},
+        {row:ri,col:rc.recent,value:b.d[rc.recent]},
+        {row:ri,col:rc.outcome,value:b.d[rc.outcome]},
+        {row:ri,col:rc.who,value:b.d[rc.who]}
+      ]);
+      added+=rlogs.length;touched.add(bid);
+      await new Promise(r=>setTimeout(r,120)); // gentle pacing between writes
+    }
+  }
+  try{renderStats();applyFilters(false);}catch(e){}
+  let msg='Re-sync '+dateStr+':\n\nAdded '+added+' call'+(added===1?'':'s')+' across '+touched.size+' bank'+(touched.size===1?'':'s')+'.';
+  if(skipped)msg+='\n'+skipped+' call'+(skipped===1?' was':'s were')+' already on the sheet (left alone).';
+  if(notFound.length)msg+='\n'+notFound.length+' bank name(s) did not match the sheet: '+notFound.slice(0,6).join(', ')+(notFound.length>6?'…':'');
+  alert(msg);
+  toast('Re-sync complete ✓','success');
 }
 async function writeSheet(updates){
   try{
