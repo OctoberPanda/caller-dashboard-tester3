@@ -403,7 +403,7 @@ select option{background:var(--surface2);color:var(--text)}
   <div class="topbar">
     <div class="topbar-left">
       <span class="app-name">📞 Caller Dashboard</span>
-      <span class="tester-badge">TESTER v65</span>
+      <span class="tester-badge">TESTER v66</span>
       <button class="btn-backup" onclick="exportBackup()" title="Download a backup of all your calls">⭳ Backup</button>
       <button class="btn-sm" onclick="promptResync()" title="Push a day's calls that did not reach the sheet">🔁 Re-sync day</button>
       <div class="date-wrap">
@@ -705,9 +705,9 @@ async function loadFollowups(){
 }
 
 // Match a follow-up bank to the main tracker (loose: trim + case-insensitive)
-// v65: always pull the LIVE sheet. Adds a unique token and turns off the browser
-// cache so the app can never run on an old, stale copy of the data.
-function sfetch(u){return fetch(u+(u.indexOf('?')>=0?'&':'?')+'_cb='+Date.now(),{cache:'no-store'});}
+// v66: always pull the LIVE sheet by turning off the browser cache for sheet reads,
+// so the app can never run on an old, stale copy of the data.
+function sfetch(u){return fetch(u,{cache:'no-store'});}
 function findMainBank(bankName){
   const norm=s=>String(s||'').replace(/\u00a0/g,' ').trim().toLowerCase();
   const target=norm(bankName);
