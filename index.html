@@ -403,7 +403,7 @@ select option{background:var(--surface2);color:var(--text)}
   <div class="topbar">
     <div class="topbar-left">
       <span class="app-name">📞 Caller Dashboard</span>
-      <span class="tester-badge">TESTER v64</span>
+      <span class="tester-badge">TESTER v65</span>
       <button class="btn-backup" onclick="exportBackup()" title="Download a backup of all your calls">⭳ Backup</button>
       <button class="btn-sm" onclick="promptResync()" title="Push a day's calls that did not reach the sheet">🔁 Re-sync day</button>
       <div class="date-wrap">
@@ -696,7 +696,7 @@ async function loadFollowups(){
   const repName=(cfg.name||'Leon').split(' ')[0]; // first name, e.g. "Leon"
   try{
     const url=`https://sheets.googleapis.com/v4/spreadsheets/${cfg.sheetId}/values/${encodeURIComponent("'"+fuTab+"'")}?key=${cfg.apiKey}`;
-    const res=await fetch(url);const data=await res.json();
+    const res=await sfetch(url);const data=await res.json();
     if(data.error){console.error('Follow-up load error',data.error.message);followups=[];return;}
     followups=(data.values||[]).map((row,i)=>({fri:i+1,d:row})).slice(2)
       .filter(f=>f.d[FU.BANK]&&String(f.d[FU.BANK]).trim()
@@ -705,6 +705,9 @@ async function loadFollowups(){
 }
 
 // Match a follow-up bank to the main tracker (loose: trim + case-insensitive)
+// v65: always pull the LIVE sheet. Adds a unique token and turns off the browser
+// cache so the app can never run on an old, stale copy of the data.
+function sfetch(u){return fetch(u+(u.indexOf('?')>=0?'&':'?')+'_cb='+Date.now(),{cache:'no-store'});}
 function findMainBank(bankName){
   const norm=s=>String(s||'').replace(/\u00a0/g,' ').trim().toLowerCase();
   const target=norm(bankName);
@@ -845,7 +848,7 @@ async function loadSheet(){
   if(!workDate)workDate=initWorkDate();el('work-date').value=workDate;
   const url=`https://sheets.googleapis.com/v4/spreadsheets/${cfg.sheetId}/values/${encodeURIComponent("'"+cfg.tab+"'")}?key=${cfg.apiKey}`;
   try{
-    const res=await fetch(url);const data=await res.json();
+    const res=await sfetch(url);const data=await res.json();
     if(data.error){el('bank-view').innerHTML=`<div class="loading error">❌ ${data.error.message}<br><br>Check Sheet ID, tab name, and API key in ⚙️ Settings.</div>`;return;}
     banks=(data.values||[]).map((row,i)=>({ri:i+1,d:row})).slice(2).filter(b=>b.d[C.BANK]&&String(b.d[C.BANK]).trim());
     resolveLegacyLogs();
@@ -2482,7 +2485,7 @@ async function detectSheetStrikethroughs(){
     for(const col of phoneCols){
       const range=encodeURIComponent("'"+cfg.tab+"'!"+col+"3:"+col+"1025");
       const url=`https://sheets.googleapis.com/v4/spreadsheets/${cfg.sheetId}?ranges=${range}&fields=sheets.data.rowData.values.textFormatRuns,sheets.data.rowData.values.userEnteredValue&key=${cfg.apiKey}`;
-      const res=await fetch(url);
+      const res=await sfetch(url);
       const data=await res.json();
       if(data.error)continue;
       const rows=data.sheets?.[0]?.data?.[0]?.rowData||[];
@@ -2537,7 +2540,7 @@ async function refreshNameRows(){
   if(_nameRows.map&&now-_nameRows.ts<=4000)return;
   try{
     const url=`https://sheets.googleapis.com/v4/spreadsheets/${cfg.sheetId}/values/${encodeURIComponent("'"+cfg.tab+"'!B1:B6000")}?key=${cfg.apiKey}`;
-    const res=await fetch(url);const data=await res.json();
+    const res=await sfetch(url);const data=await res.json();
     if(data&&data.error){_nameRows={map:null,dups:null,ts:now,ok:false};return;}
     const map={},dups={};
     (data.values||[]).forEach((row,i)=>{
@@ -2574,7 +2577,7 @@ async function liveFollowupRowForBank(wantUpper){
     const now=Date.now();
     if(!_fuNameRows.map||now-_fuNameRows.ts>4000){
       const url=`https://sheets.googleapis.com/v4/spreadsheets/${cfg.sheetId}/values/${encodeURIComponent("'"+fuTab+"'!A1:A6000")}?key=${cfg.apiKey}`;
-      const res=await fetch(url);const data=await res.json();
+      const res=await sfetch(url);const data=await res.json();
       const map={},dups={};
       (data.values||[]).forEach((row,i)=>{
         const nm=String((row&&row[0])||'').replace(/ /g,' ').trim().toUpperCase();
@@ -3337,7 +3340,7 @@ async function loadPriority(){
   const pTab=cfg.priorityTab||'Priority Banks';
   try{
     const url=`https://sheets.googleapis.com/v4/spreadsheets/${cfg.sheetId}/values/${encodeURIComponent("'"+pTab+"'")}?key=${cfg.apiKey}`;
-    const res=await fetch(url);const data=await res.json();
+    const res=await sfetch(url);const data=await res.json();
     if(data.error){console.error('Priority load error',data.error.message);priorities=[];return;}
     priorities=(data.values||[]).map((row,i)=>({pri:i+1,d:row})).slice(1)
       .filter(p=>p.d[PRI.BANK]&&String(p.d[PRI.BANK]).trim());
@@ -3361,7 +3364,7 @@ async function resolvePriorityRow(wantUpper){
     const now=Date.now();
     if(!_priNameRows.map||now-_priNameRows.ts>4000){
       const url=`https://sheets.googleapis.com/v4/spreadsheets/${cfg.sheetId}/values/${encodeURIComponent("'"+pTab+"'!B1:B6000")}?key=${cfg.apiKey}`;
-      const res=await fetch(url);const data=await res.json();
+      const res=await sfetch(url);const data=await res.json();
       const map={},dups={};
       (data.values||[]).forEach((row,i)=>{
         const nm=String((row&&row[0])||'').replace(/\u00a0/g,' ').trim().toUpperCase();
