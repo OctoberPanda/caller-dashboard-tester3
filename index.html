@@ -403,9 +403,10 @@ select option{background:var(--surface2);color:var(--text)}
   <div class="topbar">
     <div class="topbar-left">
       <span class="app-name">📞 Caller Dashboard</span>
-      <span class="tester-badge">TESTER v66</span>
+      <span class="tester-badge">TESTER v67</span>
       <button class="btn-backup" onclick="exportBackup()" title="Download a backup of all your calls">⭳ Backup</button>
       <button class="btn-sm" onclick="promptResync()" title="Push a day's calls that did not reach the sheet">🔁 Re-sync day</button>
+      <button class="btn-sm" id="btn-nc" onclick="toggleNcView()" title="No-contact banks — one recorded attempt per day">🆕 No-Contact</button>
       <div class="date-wrap">
         <span class="date-label">Date</span>
         <input type="text" id="work-date" placeholder="M/D/YYYY" onchange="onDateChange()"/>
@@ -468,6 +469,7 @@ select option{background:var(--surface2);color:var(--text)}
     <div class="loading" id="loading-msg">Loading your sheet...</div>
   </div>
   <div id="followup-view" class="bank-view hidden"></div>
+  <div id="nc-view" class="bank-view hidden"></div>
 </div>
 
 <div id="num-modal" class="modal-overlay hidden">
@@ -624,6 +626,7 @@ const OFFCALL_KEY='cdt3_offcall'; // per-lead taken off call list
 const LEADSNAP_KEY='cdt3_leadsnap'; // name/phone snapshot at last call, to detect sheet corrections
 const FUD_KEY='cdt3_fud'; // follow-up sheet banks: daily dial counters, done-today, next date (app only)
 const FUHIDE_KEY='cdt3_fuhide'; // follow-up banks hidden from the app (app only, row kept on sheet)
+const NCDONE_KEY='cdt3_ncdone'; // No-Contact segment: date an attempt was counted per bank (app only, 1/day cap)
 
 // COLUMN MAP (0-based)
 const C={
@@ -649,6 +652,7 @@ const PRI={NUM:0,BANK:1,ASSETS:2,CEO:{name:3,phone:4,recent:5,notes:6},CRA:{name
 let priorities=[]; // {pri: sheetRow, d:[...]}
 let priByBank={}; // bankId(mainRi) -> {pri, d}
 let followups=[]; // {fri, d:[...]} rows where rep is Leon
+let ncNames=[]; let ncOpen=false; let ncDone={}; // No-Contact Outreach segment (v67)
 
 const FLAG_OPTIONS=['Black box VM','Dead air','Unidentifiable VM','No answer, no VM or identifier','Wrong number','Wrong contact','Wrong bank','Not in service','Disconnected / not in service','No employee info given','Do not call / opt-out','Fax machine','Did not hear full name','Call screened by AI','Invalid number','Call rejected','No exec access'];
 
@@ -670,7 +674,7 @@ document.addEventListener('keydown',(e)=>{
 setInterval(()=>{listDirty=true;},15*60*1000); // mark stale; list only rebuilds on Next/Prev
 
 window.onload=()=>{
-  cfg=loadCfg();logs=loadLogs();flags=loadFlags();calls=loadCalls();apptHeld=loadAppt();emailLogs=loadEmailLogs();callMeta=loadCallMeta();blackbox=loadBlackbox();hqFlags=loadHQFlags();hqMeta=loadHQMeta();dne=loadDNE();appFU=loadAFU();parked=loadParked();fud=loadFUD();fuHide=loadFuHide();leadFlags=loadLeadFlags();appNums=loadAppNums();stopMark=loadStopMark();directLines=loadDirectLines();leadSnap=loadLeadSnap();noPolicy=loadNoPolicy();noEmp=loadNoEmp();hiddenNums=loadHiddenNums();offCallList=loadOffCallList();
+  cfg=loadCfg();logs=loadLogs();flags=loadFlags();calls=loadCalls();apptHeld=loadAppt();emailLogs=loadEmailLogs();callMeta=loadCallMeta();blackbox=loadBlackbox();hqFlags=loadHQFlags();hqMeta=loadHQMeta();dne=loadDNE();appFU=loadAFU();parked=loadParked();fud=loadFUD();fuHide=loadFuHide();leadFlags=loadLeadFlags();appNums=loadAppNums();stopMark=loadStopMark();directLines=loadDirectLines();leadSnap=loadLeadSnap();noPolicy=loadNoPolicy();noEmp=loadNoEmp();hiddenNums=loadHiddenNums();offCallList=loadOffCallList();ncDone=loadNcDone();
   // Migrate old cdt2 logs if cdt3 is empty
   migrateLegacyLogs();
   // v57: make sure today has room to save (archives days older than 45 if storage is tight)
@@ -835,6 +839,102 @@ async function saveFollowup(){
   toast('Follow-up logged (+1 called)','success');
 }
 
+// ── NO-CONTACT OUTREACH SEGMENT (v67) ──
+// Banks with no contact at all. These are called up to 3x/day, but the sheet must
+// record only ONE attempt per bank per day no matter how many times they are dialed.
+function loadNcDone(){try{return JSON.parse(localStorage.getItem(NCDONE_KEY))||{};}catch{return{};}}
+function saveNcDone(){ls(NCDONE_KEY,JSON.stringify(ncDone));}
+async function loadNcOutreach(){
+  const tab=cfg.ncTab||'No-Contact Outreach';
+  try{
+    const url=`https://sheets.googleapis.com/v4/spreadsheets/${cfg.sheetId}/values/${encodeURIComponent("'"+tab+"'!A1:A6000")}?key=${cfg.apiKey}`;
+    const res=await sfetch(url);const data=await res.json();
+    if(data.error){console.error('No-contact load error',data.error.message);ncNames=[];return;}
+    ncNames=(data.values||[]).map(r=>String(r[0]||'').replace(/ /g,' ').trim()).slice(1).filter(x=>x);
+  }catch(e){console.error('No-contact load failed',e);ncNames=[];}
+}
+// The role whose "times called" column receives the single daily +1 (first lead with a phone).
+function ncPrimaryRole(b){
+  for(const r of ['CEO','CRA','CFO']){ if(String(b.d[RC[r].phone]||'').trim()) return r; }
+  return 'CEO';
+}
+function ncDoneToday(ri){return ncDone[bankId(ri)]===workDateDisplay();}
+function toggleNcView(){
+  ncOpen=!ncOpen;
+  el('nc-view').classList.toggle('hidden',!ncOpen);
+  el('bank-view').classList.toggle('hidden',ncOpen);
+  document.querySelector('.nav-bar')?.classList.toggle('hidden',ncOpen);
+  if(el('btn-nc'))el('btn-nc').textContent=ncOpen?'← Back to banks':'🆕 No-Contact';
+  if(ncOpen)renderNcOutreach();
+}
+function renderNcOutreach(){
+  const v=el('nc-view');
+  const list=ncNames.map(nm=>({nm,b:findMainBank(nm)})).filter(x=>x.b);
+  if(!list.length){v.innerHTML='<div class="loading">No banks found in the No-Contact Outreach tab.</div>';return;}
+  const doneCount=list.filter(x=>ncDoneToday(x.b.ri)).length;
+  let h='<div style="max-width:900px;margin:0 auto">';
+  h+='<h2 style="font-size:18px;font-weight:700;margin:8px 0 2px">No-Contact Outreach</h2>';
+  h+='<div style="font-size:12px;color:var(--text3);margin-bottom:4px">Call each bank up to 3x today. The sheet records only ONE attempt per bank per day.</div>';
+  h+='<div style="font-size:13px;font-weight:600;color:var(--text2);margin-bottom:14px">'+doneCount+' of '+list.length+' logged today</div>';
+  list.forEach(x=>{
+    const b=x.b,ri=b.ri,d=b.d;const done=ncDoneToday(ri);const prim=ncPrimaryRole(b);
+    const times=d[RC[prim].times]||'0';
+    h+='<div class="fu-card'+(done?' fu-done':'')+'">';
+    h+='<div class="fu-head"><div><div class="fu-bank">'+esc(String(d[C.BANK]||''))+(done?' <span class="fu-done-tag">✓ logged today</span>':'')+'</div>';
+    h+='<div class="fu-person">'+esc(String(d[C.STATE]||''))+(d[C.CITY]?' · '+esc(String(d[C.CITY])):'')+'</div></div>';
+    h+='<button class="btn-log-call" style="width:auto;padding:8px 16px" onclick="openNcModal('+ri+')">'+(done?'Add note':'Log attempt')+'</button></div>';
+    h+='<div class="fu-meta">';
+    [['CEO',RC.CEO.phone],['CRA',RC.CRA.phone],['CFO',RC.CFO.phone],['HQ',C.HQ]].forEach(function(p){
+      const ph=String(d[p[1]]||'').trim();
+      if(ph)h+='<span class="fu-chip" onclick="copyPhone(\''+esc(phoneBase(ph))+'\',this)">📞 '+p[0]+' '+esc(ph)+'</span>';
+    });
+    h+='<span class="fu-chip">'+esc(String(times))+'x attempts</span>';
+    h+='</div></div>';
+  });
+  h+='</div>';
+  v.innerHTML=h;
+}
+let ncCtx=null;
+function openNcModal(ri){
+  const b=banks.find(x=>x.ri===ri);if(!b)return;
+  ncCtx={ri};
+  const d=b.d;const done=ncDoneToday(ri);const prim=ncPrimaryRole(b);
+  st('nm-title',String(d[C.BANK]||'')+' — No-Contact');
+  st('nm-sub',done?'Already counted today — a note will be added without a second count.':'This records one attempt for today.');
+  let html='<div style="font-size:12px;color:var(--text2);background:var(--surface2);border:0.5px solid var(--border);border-radius:var(--radius);padding:9px 11px;margin-bottom:12px;line-height:1.7">';
+  [['CEO',RC.CEO.phone],['CRA',RC.CRA.phone],['CFO',RC.CFO.phone],['HQ',C.HQ]].forEach(function(p){
+    const ph=String(d[p[1]]||'').trim(); if(ph)html+='📞 '+p[0]+': '+esc(ph)+'<br>';
+  });
+  html+='Attempts so far: '+esc(String(d[RC[prim].times]||'0'))+'</div>';
+  html+='<div class="form-group"><label>Today\'s note (optional — what happened across today\'s calls)</label><textarea id="nc-note" rows="3" placeholder="e.g. no answer on all lines"></textarea></div>';
+  html+='<div class="modal-actions"><button class="btn-primary" onclick="saveNcAttempt()">'+(done?'Add note (no extra count)':'Log attempt (+1 today)')+'</button><button class="btn-cancel" onclick="closeNumModal()">Cancel</button></div>';
+  el('nm-body').innerHTML=html;
+  el('num-modal').classList.remove('hidden');
+}
+async function saveNcAttempt(){
+  if(!ncCtx)return;
+  const b=banks.find(x=>x.ri===ncCtx.ri);if(!b)return;
+  const ri=b.ri,d=b.d;
+  const note=el('nc-note')?.value.trim()||'';
+  const dateStr=workDateDisplay();
+  const rc=RC[ncPrimaryRole(b)];
+  const already=ncDoneToday(ri);
+  const entry=dateStr+(note?' | '+note:' | no answer.');
+  const existing=String(d[rc.notes]||'');
+  d[rc.notes]=existing?existing+'\n'+entry:entry;
+  const updates=[{row:ri,col:rc.notes,value:d[rc.notes]}];
+  if(!already){
+    d[rc.times]=String((parseInt(d[rc.times])||0)+1);
+    d[rc.recent]=dateStr;
+    updates.push({row:ri,col:rc.times,value:d[rc.times]});
+    updates.push({row:ri,col:rc.recent,value:d[rc.recent]});
+    ncDone[bankId(ri)]=dateStr;saveNcDone();
+  }
+  await writeSheet(updates);
+  closeNumModal();renderNcOutreach();
+  toast(already?'Note added (already counted today)':'Attempt logged (+1 today)','success');
+}
+
 // Extract role (CEO/CRA/CFO) from a follow-up person string like "CFO: Becky Foster"
 function fuRole(personStr){
   const m=String(personStr||'').match(/\b(CEO|CRA|CFO|EA)\b/i);
@@ -857,6 +957,7 @@ async function loadSheet(){
     buildFuByBank();
     await loadPriority();
     buildPriByBank();
+    await loadNcOutreach();
     renderStats();
     applyFilters(false,true);
   }catch(e){
