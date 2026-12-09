@@ -47,6 +47,8 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
 .date-wrap{display:flex;align-items:center;gap:6px;background:var(--surface2);border:0.5px solid var(--border);border-radius:var(--radius);padding:4px 10px}
 .date-label{font-size:11px;color:var(--text3)}
 #work-date{background:transparent;border:none;color:var(--text);font-size:13px;font-family:inherit;outline:none;width:90px}
+.date-hint{font-size:11px;margin-left:6px;color:var(--text3)}
+.date-warn{color:#e67e22;font-weight:700;cursor:help}
 .rep-badge{font-size:11px;background:var(--blue-bg);border:0.5px solid var(--blue-border);border-radius:var(--radius);padding:3px 9px;color:var(--blue)}
 .topbar-right{display:flex;align-items:center;gap:8px}
 .btn-sm{background:var(--surface2);color:var(--text2);border:0.5px solid var(--border);border-radius:var(--radius);padding:5px 10px;font-size:12px;cursor:pointer;font-family:inherit}
@@ -403,13 +405,14 @@ select option{background:var(--surface2);color:var(--text)}
   <div class="topbar">
     <div class="topbar-left">
       <span class="app-name">📞 Caller Dashboard</span>
-      <span class="tester-badge">TESTER v68</span>
+      <span class="tester-badge">TESTER v71</span>
       <button class="btn-backup" onclick="exportBackup()" title="Download a backup of all your calls">⭳ Backup</button>
       <button class="btn-sm" onclick="promptResync()" title="Push a day's calls that did not reach the sheet">🔁 Re-sync day</button>
       <button class="btn-sm" id="btn-nc" onclick="toggleNcMode()" title="No-contact banks — separate segment, one recorded attempt per day">🆕 No-Contact</button>
       <div class="date-wrap">
         <span class="date-label">Date</span>
         <input type="text" id="work-date" placeholder="M/D/YYYY" onchange="onDateChange()"/>
+        <span id="date-hint" class="date-hint"></span>
       </div>
       <span class="rep-badge" id="rep-badge"></span>
     </div>
@@ -671,7 +674,29 @@ document.addEventListener('keydown',(e)=>{
 
 setInterval(()=>{listDirty=true;},15*60*1000); // mark stale; list only rebuilds on Next/Prev
 
+// v71: one-time repair of the "12/0892026" date typo in THIS browser's saved data,
+// so today's calls (filed under the bad date) line up with the corrected sheet date 12/9/2026.
+function migrateBadDate(){
+  const BAD='12/0892026', GOOD='12/9/2026';
+  try{
+    const raw=localStorage.getItem(LOGS_KEY);
+    if(raw&&raw.indexOf(BAD)>=0){
+      const L=JSON.parse(raw)||{}, out={};
+      for(const k in L){
+        const nk=k.split(BAD).join(GOOD);
+        const arr=(L[k]||[]).map(e=>{ if(e&&typeof e==='object'){['date','noteEntry','noteText','notesTxt'].forEach(f=>{if(typeof e[f]==='string')e[f]=e[f].split(BAD).join(GOOD);});} return e;});
+        out[nk]=out[nk]?out[nk].concat(arr):arr;
+      }
+      localStorage.setItem(LOGS_KEY,JSON.stringify(out));
+    }
+  }catch(e){}
+  try{
+    const keys=[];for(let i=0;i<localStorage.length;i++)keys.push(localStorage.key(i));
+    keys.forEach(k=>{ if(k===LOGS_KEY)return; try{const v=localStorage.getItem(k);if(v&&v.indexOf(BAD)>=0)localStorage.setItem(k,v.split(BAD).join(GOOD));}catch(e){}});
+  }catch(e){}
+}
 window.onload=()=>{
+  migrateBadDate();
   cfg=loadCfg();logs=loadLogs();flags=loadFlags();calls=loadCalls();apptHeld=loadAppt();emailLogs=loadEmailLogs();callMeta=loadCallMeta();blackbox=loadBlackbox();hqFlags=loadHQFlags();hqMeta=loadHQMeta();dne=loadDNE();appFU=loadAFU();parked=loadParked();fud=loadFUD();fuHide=loadFuHide();leadFlags=loadLeadFlags();appNums=loadAppNums();stopMark=loadStopMark();directLines=loadDirectLines();leadSnap=loadLeadSnap();noPolicy=loadNoPolicy();noEmp=loadNoEmp();hiddenNums=loadHiddenNums();offCallList=loadOffCallList();
   // Migrate old cdt2 logs if cdt3 is empty
   migrateLegacyLogs();
@@ -688,8 +713,31 @@ function saveSetup(){
   if(!name||!sheetId||!tab||!apiKey){toast('Please fill in all required fields','error');return;}
   cfg={name,sheetId,tab,updateSheetId,updateTab,followupTab,priorityTab,apiKey,lastWorkDate:workDate};saveCfg();show('main-app');boot();
 }
-function boot(){st('rep-badge',cfg.name);if(!workDate)workDate=initWorkDate();el('work-date').value=workDate;loadSheet();}
-function onDateChange(){workDate=gv('work-date').trim();if(!workDate)return;cfg.lastWorkDate=workDate;saveCfg();renderStats();applyFilters(false);}
+function boot(){st('rep-badge',cfg.name);if(!parseWorkDate(workDate))workDate=initWorkDate();el('work-date').value=workDate;updateDateHint();loadSheet();}
+// v70: validate the work date so a typo like "12/0892026" can never be stamped onto calls.
+function parseWorkDate(s){
+  const m=/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(String(s||'').trim());
+  if(!m)return null;
+  const mo=+m[1],da=+m[2],yr=+m[3];
+  if(mo<1||mo>12||da<1||da>31||yr<2024||yr>2100)return null;
+  const d=new Date(yr,mo-1,da);
+  if(d.getMonth()!==mo-1||d.getDate()!==da)return null; // rejects impossible dates like 2/30
+  return (d.getMonth()+1)+'/'+d.getDate()+'/'+d.getFullYear();
+}
+function updateDateHint(){
+  const h=el('date-hint');if(!h)return;
+  const today=initWorkDate();
+  if(workDate===today){h.textContent='';h.className='date-hint';}
+  else{h.textContent='⚠ not today';h.title='Today is '+today;h.className='date-hint date-warn';}
+}
+function onDateChange(){
+  const raw=gv('work-date').trim();
+  if(!raw){el('work-date').value=workDate;return;}
+  const norm=parseWorkDate(raw);
+  if(!norm){toast('That date looks wrong: "'+raw+'". Use M/D/YYYY, e.g. '+initWorkDate(),'error');el('work-date').value=workDate;return;}
+  workDate=norm;el('work-date').value=norm;cfg.lastWorkDate=workDate;saveCfg();
+  updateDateHint();renderStats();applyFilters(false);
+}
 function initWorkDate(){const now=new Date();const et=new Date(now.toLocaleString('en-US',{timeZone:'America/New_York'}));return(et.getMonth()+1)+'/'+et.getDate()+'/'+et.getFullYear();}
 function workDateDisplay(){return workDate||'';}
 
@@ -858,17 +906,16 @@ async function loadNcOutreach(){
 }
 function isNcMember(ri){return ncRiSet.has(ri);}
 // Outcomes that still mean "no real contact" — they keep a bank in the segment.
-const NC_STAY=new Set(['No Answer','Left Message','Wrong Number','']);
-// Reached a person on any line (judged from the app's own call logs) -> leave the segment.
+const NC_STAY=new Set(['No Answer','Left Message','Wrong Number','Open','']);
+// Any sign a live person was reached — a gatekeeper counts.
+const NC_HUMAN=/\bspoke\b|\bgk\b|\bgkl\b|gatekeeper|transferr|took (a|my) message|someone answered|receptionist|\boperator\b|executive assistant|hung up|informed me|told me|put me on hold|provided \d/i;
+// Reached a person on any line (judged from the bank's own outcomes + notes) -> leave the segment.
 function ncConnected(ri){
-  const suffix='__'+bankId(ri);
-  for(const k in logs){
-    if(k.length>suffix.length&&k.slice(-suffix.length)===suffix){
-      const arr=logs[k]||[];
-      for(let i=0;i<arr.length;i++){const l=arr[i];
-        if(l&&l.called&&!l.deleted){const o=String(l.outcome||'').trim();if(o&&!NC_STAY.has(o))return true;}
-      }
-    }
+  const b=banks.find(x=>x.ri===ri);if(!b)return false;
+  for(const r of ['CEO','CRA','CFO']){
+    const o=String(b.d[RC[r].outcome]||'').trim();
+    if(o&&!NC_STAY.has(o))return true;
+    if(NC_HUMAN.test(String(b.d[RC[r].notes]||'')))return true;
   }
   return false;
 }
@@ -893,7 +940,7 @@ function fuRole(personStr){
 
 async function loadSheet(){
   el('bank-view').innerHTML='<div class="loading">Loading your sheet...</div>';
-  if(!workDate)workDate=initWorkDate();el('work-date').value=workDate;
+  if(!parseWorkDate(workDate))workDate=initWorkDate();el('work-date').value=workDate;updateDateHint();
   const url=`https://sheets.googleapis.com/v4/spreadsheets/${cfg.sheetId}/values/${encodeURIComponent("'"+cfg.tab+"'")}?key=${cfg.apiKey}`;
   try{
     const res=await sfetch(url);const data=await res.json();
